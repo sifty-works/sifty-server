@@ -511,6 +511,8 @@ components:
                         - company
                         - closed
                         - not_found
+                        - not_interested
+                        - not_qualified
                     type: string
                 reasons:
                     items:
@@ -522,6 +524,8 @@ components:
                             - company
                             - closed
                             - not_found
+                            - not_interested
+                            - not_qualified
                         type: string
                     type: array
                 to:
@@ -1639,6 +1643,8 @@ components:
                         - company
                         - closed
                         - not_found
+                        - not_interested
+                        - not_qualified
                     type: string
                 to:
                     enum:
