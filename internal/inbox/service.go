@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/url"
 	"slices"
@@ -396,13 +398,13 @@ func list(ctx context.Context, database *db.DB, now func() time.Time, profileID 
 }
 
 func applyDecision(ctx context.Context, database *db.DB, now func() time.Time, enqueue func(kind, subject string) (int64, error),
-	vacancyID, profileID int64, from, to, reason string, includeUnlisted bool, r fit.Rules) (Row, Counts, error) {
+	vacancyID, profileID int64, from, to, reason string, reasons []string, outcome string, includeUnlisted bool, r fit.Rules) (Row, Counts, error) {
 
-	var currentStage string
+	var currentStage, company string
 	var unlisted bool
 	err := database.QueryRowContext(ctx,
-		`SELECT COALESCE(d.stage,'inbox'), `+unlistedSQL+` FROM vacancy v LEFT JOIN decision d ON d.vacancy=v.id AND d.profile=? WHERE v.id=?`,
-		profileID, vacancyID).Scan(&currentStage, &unlisted)
+		`SELECT COALESCE(d.stage,'inbox'), `+unlistedSQL+`, v.company FROM vacancy v LEFT JOIN decision d ON d.vacancy=v.id AND d.profile=? WHERE v.id=?`,
+		profileID, vacancyID).Scan(&currentStage, &unlisted, &company)
 	if err == sql.ErrNoRows {
 		return Row{}, Counts{}, apperr.NotFound{Message: "Role not found."}
 	}
@@ -430,8 +432,23 @@ func applyDecision(ctx context.Context, database *db.DB, now func() time.Time, e
 	if err := validateMove(from, to, reason); err != nil {
 		return Row{}, Counts{}, err
 	}
-	if _, err := fit.LoadProfile(ctx, database, profileID, r); err != nil {
+	if err := validateReasons(from, to, reasons, outcome); err != nil {
 		return Row{}, Counts{}, err
+	}
+
+	p, perr := fit.LoadProfile(ctx, database, profileID, r)
+	if perr != nil {
+		return Row{}, Counts{}, perr
+	}
+	var signals []string
+	if to == "dismissed" {
+		v, _, _, ok, verr := fit.LoadVacancy(ctx, database, vacancyID)
+		if verr != nil {
+			slog.WarnContext(ctx, "inbox: decision: signals: LoadVacancy failed", "err", verr)
+		} else if ok {
+			f := fit.Score(p.View, v, r)
+			signals = computeSignalNames(allSignalsFor(ctx, database, profileID, vacancyID, company, f.Failed()))
+		}
 	}
 
 	nowStr := now().UTC().Format(time.RFC3339)
@@ -448,9 +465,22 @@ func applyDecision(ctx context.Context, database *db.DB, now func() time.Time, e
 			return Row{}, Counts{}, fmt.Errorf("inbox: decision: delete: %w", err)
 		}
 	default:
+		var reasonsVal, signalsVal any
+		if len(reasons) > 0 {
+			b, _ := json.Marshal(reasons)
+			reasonsVal = string(b)
+		}
+		if len(signals) > 0 {
+			b, _ := json.Marshal(signals)
+			signalsVal = string(b)
+		}
+		var outcomeVal any
+		if outcome != "" {
+			outcomeVal = outcome
+		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT OR REPLACE INTO decision (profile, vacancy, stage, reason, decided_at) VALUES (?,?,?,?,?)`,
-			profileID, vacancyID, to, reason, nowStr); err != nil {
+			`INSERT OR REPLACE INTO decision (profile, vacancy, stage, reason, reasons, signals, outcome, decided_at) VALUES (?,?,?,?,?,?,?,?)`,
+			profileID, vacancyID, to, reason, reasonsVal, signalsVal, outcomeVal, nowStr); err != nil {
 			return Row{}, Counts{}, fmt.Errorf("inbox: decision: upsert: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM application WHERE vacancy=? AND profile=? AND on_fill=1 AND ?`, vacancyID, profileID, from == "applied"); err != nil {
@@ -477,15 +507,52 @@ func applyDecision(ctx context.Context, database *db.DB, now func() time.Time, e
 	return rowAndCounts(ctx, database, now, profileID, vacancyID, includeUnlisted, r)
 }
 
+var validOutcomes = []string{"accepted", "adjusted", "own"}
+
+func validateReasons(from, to string, reasons []string, outcome string) error {
+	if (len(reasons) > 0 || outcome != "") && to != "dismissed" {
+		return apperr.Invalid{Message: "reasons and outcome are only accepted when dismissing"}
+	}
+	for _, code := range reasons {
+		r, ok := reasonByCode(code)
+		if !ok {
+			return apperr.Invalid{Message: "unknown reason code: " + code}
+		}
+		if r.Legacy || len(r.From) == 0 {
+			return apperr.Invalid{Message: "legacy reason codes are not accepted in the reasons field"}
+		}
+		if !r.offeredIn(Stage(from)) {
+			return apperr.Invalid{Message: "reason " + code + " is not valid for this stage"}
+		}
+	}
+	if outcome != "" {
+		if len(reasons) == 0 {
+			return apperr.Invalid{Message: "outcome requires reasons"}
+		}
+		var valid bool
+		for _, v := range validOutcomes {
+			if outcome == v {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			return apperr.Invalid{Message: "outcome must be one of: " + strings.Join(validOutcomes, ", ")}
+		}
+	}
+	return nil
+}
+
 func validateMove(from, to, reason string) error {
 	inv := apperr.Invalid{Message: "the role is no longer awaiting an application decision; reload and try again"}
-	if reason != "" && !(from == "shortlist" && to == "dismissed") {
+	if reason != "" && to != "dismissed" {
 		return inv
 	}
-	switch DismissReason(reason) {
-	case "", ReasonNotInterested, ReasonNotQualified, ReasonClosed:
-	default:
-		return apperr.Invalid{Message: "Reason must be one of: not_interested, not_qualified, closed."}
+	if reason != "" {
+		r, ok := reasonByCode(reason)
+		if !ok || !r.offeredIn(Stage(from)) {
+			return apperr.Invalid{Message: "reason is not one of the available codes"}
+		}
 	}
 	switch from + "→" + to {
 	case "inbox→shortlist", "inbox→dismissed",
@@ -580,6 +647,14 @@ type ReasonChoice struct {
 	To     Stage         `json:"to,omitempty"`
 }
 
+type Mark struct {
+	Code   string `json:"code"`
+	Label  string `json:"label"`
+	Tip    string `json:"tip,omitempty"`
+	Marked bool   `json:"marked,omitempty"`
+	Why    string `json:"why,omitempty"`
+}
+
 type Action struct {
 	Key      string         `json:"key"`
 	Label    string         `json:"label"`
@@ -592,6 +667,7 @@ type Action struct {
 	Message  string         `json:"message,omitempty"`
 	Confirm  ConfirmDialog  `json:"confirm,omitempty"`
 	Reasons  []ReasonChoice `json:"reasons,omitempty"`
+	Marks    []Mark         `json:"marks,omitempty"`
 }
 
 type ListingView struct {
@@ -672,17 +748,83 @@ func toVacancySource(src string, names map[string]string) VacancySource {
 	return VacancySource{Name: name, URL: srcURL}
 }
 
-func statusText(stage, reason string) string {
-	switch {
-	case stage != "dismissed":
+func statusTextFromReasons(stage string, reasons []string, legacyReason string) string {
+	if stage != "dismissed" {
 		return ""
-	case reason != "":
-		if label, ok := reasonLabels[DismissReason(reason)]; ok {
-			return "Dismissed — " + label
-		}
-		return "Dismissed — " + reason
 	}
-	return "Dismissed"
+	if len(reasons) == 0 && legacyReason != "" {
+		reasons = []string{legacyReason}
+	}
+	if len(reasons) == 0 {
+		return "Dismissed"
+	}
+	labels := make([]string, 0, len(reasons))
+	for _, code := range reasons {
+		if r, ok := reasonByCode(code); ok && r.Label != "" {
+			labels = append(labels, r.Label)
+		} else {
+			labels = append(labels, code)
+		}
+	}
+	return "Dismissed — " + strings.Join(labels, ", ")
+}
+
+func companyDismissals(ctx context.Context, database *db.DB, profileID, vacancyID int64, companyKey string) (int, error) {
+	var n int
+	err := database.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM decision d JOIN vacancy v ON v.id=d.vacancy
+		 WHERE d.profile=? AND d.stage='dismissed' AND d.vacancy!=?
+		 AND v.identity>=? AND v.identity<?
+		 AND (d.reason='company' OR instr(d.reasons, '"company"') > 0)`,
+		profileID, vacancyID, companyKey+"|", companyKey+"}").Scan(&n)
+	return n, err
+}
+
+func allSignalsFor(ctx context.Context, database *db.DB, profileID, vacancyID int64, company string, fitFailed []fit.Signal) []fit.Signal {
+	out := fitFailed
+	if company != "" {
+		key := normFor("company", company)
+		if key != "" {
+			n, err := companyDismissals(ctx, database, profileID, vacancyID, key)
+			if err != nil {
+				slog.WarnContext(ctx, "inbox: allSignalsFor: company count failed", "err", err)
+			} else if n >= 2 {
+				out = append(out, fit.Signal{Name: "company_seen_before", Why: "Dismissed this company before"})
+			}
+		}
+	}
+	return out
+}
+
+func computeSignalNames(signals []fit.Signal) []string {
+	out := make([]string, len(signals))
+	for i, s := range signals {
+		out[i] = s.Name
+	}
+	return out
+}
+
+func computeMarks(signals []fit.Signal, stage Stage) []Mark {
+	fired := map[string]fit.Signal{}
+	for _, s := range signals {
+		fired[s.Name] = s
+	}
+	var out []Mark
+	for _, r := range Reasons {
+		if r.Legacy || !r.offeredIn(stage) {
+			continue
+		}
+		m := Mark{Code: r.Code, Label: r.Label, Tip: r.Tip}
+		for _, sig := range r.Signals {
+			if s, ok := fired[sig]; ok {
+				m.Marked = true
+				m.Why = s.Why
+				break
+			}
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 func validApplyURL(raw string) bool {
@@ -696,24 +838,20 @@ func validApplyURL(raw string) bool {
 	return (u.Scheme == "http" || u.Scheme == "https") && u.User == nil
 }
 
-const (
-	ReasonNotInterested DismissReason = "not_interested"
-	ReasonNotQualified  DismissReason = "not_qualified"
-	ReasonClosed        DismissReason = "closed"
-	reasonNotSuitable   DismissReason = "not_suitable"
-)
-
-var reasonLabels = map[DismissReason]string{
-	ReasonNotInterested: "Not interested",
-	ReasonNotQualified:  "I don't qualify",
-	ReasonClosed:        "Closed or outdated",
-	reasonNotSuitable:   "Not suitable",
+func shortlistDismissReasons() []ReasonChoice {
+	var out []ReasonChoice
+	for _, r := range Reasons {
+		if r.offeredIn(StageShortlist) && !r.Legacy {
+			out = append(out, ReasonChoice{Label: r.Label, Reason: DismissReason(r.Code)})
+		}
+	}
+	return append(out, ReasonChoice{Label: "Already applied", To: StageApplied})
 }
 
-var dismissReasons = []ReasonChoice{
-	{Label: reasonLabels[ReasonNotInterested], Reason: ReasonNotInterested},
-	{Label: reasonLabels[ReasonNotQualified], Reason: ReasonNotQualified},
-	{Label: reasonLabels[ReasonClosed], Reason: ReasonClosed},
+var legacyShortlistReasons = []ReasonChoice{
+	{Label: "Not interested", Reason: "not_interested"},
+	{Label: "I don't qualify", Reason: "not_qualified"},
+	{Label: "Closed or outdated", Reason: "closed"},
 	{Label: "Already applied", To: StageApplied},
 }
 
@@ -733,7 +871,7 @@ func stageActions(stage string, vd viewData, company string, unlisted bool) []Ac
 		return append(out, Action{Key: "dismiss", Label: "Dismiss", To: StageDismissed}, sel)
 	case "shortlist":
 		out := []Action{
-			{Key: "dismiss", Label: "Not for me", To: StageDismissed, Reasons: dismissReasons},
+			{Key: "dismiss", Label: "Not for me", To: StageDismissed, Reasons: legacyShortlistReasons},
 			buildApplyAction(vd),
 			{Key: "applied", Label: "I've applied", To: StageApplied},
 		}
@@ -778,7 +916,7 @@ func buildApplyAction(vd viewData) Action {
 }
 
 func vacancyView(ctx context.Context, database *db.DB, now func() time.Time, enqueue func(kind, subject string) (int64, error), page func(ctx context.Context, database *db.DB, vacancyID int64) (string, string, error),
-	vacancyID, profileID int64, sourceNames map[string]string, r fit.Rules) (VacancyView, error) {
+	vacancyID, profileID int64, sourceNames map[string]string, r fit.Rules, flagEnabled func(context.Context, int64) bool) (VacancyView, error) {
 
 	t := now()
 	stage, row, vd, err := loadVacancyFull(ctx, database, profileID, vacancyID)
@@ -861,6 +999,19 @@ func vacancyView(ctx context.Context, database *db.DB, now func() time.Time, enq
 	if !server.Admin(ctx) {
 		actions = slices.DeleteFunc(actions, func(a Action) bool { return a.Key == "delete" })
 	}
+	if flagEnabled != nil && flagEnabled(ctx, server.Account(ctx)) {
+		all := allSignalsFor(ctx, database, profileID, vacancyID, row.company, f.Failed())
+		marks := computeMarks(all, Stage(stage))
+		for i := range actions {
+			if actions[i].Key == "dismiss" {
+				actions[i].Marks = marks
+				if stage == "shortlist" {
+					actions[i].Reasons = shortlistDismissReasons()
+				}
+				break
+			}
+		}
+	}
 	alsoOpen, history, err := companyBlock(ctx, database, t, profileID, vacancyID, row.company, inputs, rs)
 	if err != nil {
 		return VacancyView{}, err
@@ -871,7 +1022,7 @@ func vacancyView(ctx context.Context, database *db.DB, now func() time.Time, enq
 		History:  history,
 		Sources:  sources,
 		Original: vd.url,
-		Status:   statusText(stage, row.reason),
+		Status:   statusTextFromReasons(stage, row.reasons, row.reason),
 		Actions:  actions,
 		Warnings: warnings,
 		Listing:  lv,
