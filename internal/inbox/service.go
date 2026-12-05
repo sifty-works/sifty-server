@@ -518,7 +518,7 @@ func validateReasons(from, to string, reasons []string, outcome string) error {
 		if !ok {
 			return apperr.Invalid{Message: "unknown reason code: " + code}
 		}
-		if len(r.From) == 0 || r.Legacy {
+		if r.Legacy || len(r.From) == 0 {
 			return apperr.Invalid{Message: "legacy reason codes are not accepted in the reasons field"}
 		}
 		if !r.offeredIn(Stage(from)) {
@@ -811,7 +811,7 @@ func computeMarks(signals []fit.Signal, stage Stage) []Mark {
 	}
 	var out []Mark
 	for _, r := range Reasons {
-		if len(r.From) == 0 || !r.offeredIn(stage) {
+		if r.Legacy || !r.offeredIn(stage) {
 			continue
 		}
 		m := Mark{Code: r.Code, Label: r.Label, Tip: r.Tip}
