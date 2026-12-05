@@ -207,19 +207,38 @@ func (f Fit) Open() []Open {
 }
 
 type Signal struct {
-	Name string
-	Why  string
+	Name    string
+	Why     string
+	Utility float64
 }
 
 func (f Fit) Failed() []Signal {
+	var totalWeight float64
+	criterionWeight := map[string]float64{}
+	for _, c := range f.Criteria {
+		if c.Weight > 0 {
+			totalWeight += c.Weight
+			criterionWeight[c.Name] = c.Weight
+		}
+	}
+	share := func(name string) float64 {
+		if totalWeight == 0 {
+			return 0
+		}
+		return criterionWeight[name] / totalWeight
+	}
 	var out []Signal
 	for _, tile := range f.Tiles {
 		if tile.Verdict != "✕" {
 			continue
 		}
+		if tile.Name == "Experience" {
+			out = append(out, Signal{Name: SigExperienceMismatch, Why: tile.Line})
+			continue
+		}
 		for _, t := range tiles {
 			if t.name == tile.Name && t.signal != "" {
-				out = append(out, Signal{Name: t.signal, Why: tile.Line})
+				out = append(out, Signal{Name: t.signal, Why: tile.Line, Utility: share(t.criterion)})
 				break
 			}
 		}
@@ -228,11 +247,11 @@ func (f Fit) Failed() []Signal {
 		switch c.Name {
 		case "requirements":
 			if c.Outcome == Mismatch && c.Utility < 0.5 {
-				out = append(out, Signal{Name: SigRequirementsLow, Why: fmt.Sprintf("Requirements score %d", int(c.Utility*100))})
+				out = append(out, Signal{Name: SigRequirementsLow, Why: fmt.Sprintf("Requirements score %d", int(c.Utility*100)), Utility: share(c.Name)})
 			}
 		case "role":
 			if c.Outcome == Mismatch && c.Utility == 0 {
-				out = append(out, Signal{Name: SigRoleMismatch, Why: c.Reason})
+				out = append(out, Signal{Name: SigRoleMismatch, Why: c.Reason, Utility: share(c.Name)})
 			}
 		}
 	}
