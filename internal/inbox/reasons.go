@@ -7,6 +7,7 @@ type Reason struct {
 	Label   string
 	Tip     string
 	From    []Stage
+	Legacy  bool
 	Signals []string
 }
 
@@ -18,29 +19,24 @@ var Reasons = []Reason{
 	{Code: "company", Label: "Company", From: []Stage{StageInbox, StageShortlist}, Signals: []string{"company_seen_before"}},
 	{Code: "closed", Label: "Closed or outdated", From: []Stage{StageShortlist}},
 	{Code: "not_found", Label: "Can't find the listing", Tip: "The link is dead, or the site needs a sign-in or payment", From: []Stage{StageInbox, StageShortlist}},
-	{Code: "not_interested", Label: "Not interested"},
-	{Code: "not_qualified", Label: "I don't qualify"},
+	{Code: "not_interested", Label: "Not interested", From: []Stage{StageShortlist}, Legacy: true},
+	{Code: "not_qualified", Label: "I don't qualify", From: []Stage{StageShortlist}, Legacy: true},
 	{Code: "not_suitable", Label: "Not suitable"},
 }
 
-func labelFor(code string) string {
+func reasonByCode(code string) (Reason, bool) {
 	for _, r := range Reasons {
 		if r.Code == code {
-			return r.Label
+			return r, true
 		}
 	}
-	return ""
+	return Reason{}, false
 }
 
-func reasonFromStage(code string, stage Stage) bool {
-	for _, r := range Reasons {
-		if r.Code == code {
-			for _, s := range r.From {
-				if s == stage {
-					return true
-				}
-			}
-			return false
+func (r Reason) offeredIn(stage Stage) bool {
+	for _, s := range r.From {
+		if s == stage {
+			return true
 		}
 	}
 	return false

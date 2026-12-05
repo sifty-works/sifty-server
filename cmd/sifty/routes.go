@@ -146,7 +146,10 @@ func registerAllRoutes(
 	server.HandleAdmin(mux, "PATCH /api/web-search", logger, search.PatchHandler())
 	inbox.RegisterRoutes(mux, database, now, logger, collectActive, sourceNames, rules, recomputeFit, enqueueWork, rd.opened, locate.RequestSearch, locate.Page,
 		func(ctx context.Context, accountID int64) bool {
-			ok, _ := flags.Enabled(ctx, features.DismissReasons, accountID)
+			ok, err := flags.Enabled(ctx, features.DismissReasons, accountID)
+			if err != nil {
+				logger.WarnContext(ctx, "inbox: flag read failed", "flag", "dismiss_reasons", "account", accountID, "err", err)
+			}
 			return ok
 		})
 	application.RegisterRoutes(mux, logger, database, enqueueSpec, func(kind, class string, vacancy ...int64) models.Model {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -435,10 +436,14 @@ func loadVacancyFull(ctx context.Context, database *db.DB, profileID, vacancyID 
 	row.appliedAt = appliedAt.String
 	row.appliedName = appliedName.String
 	if reasonsJSON != "" {
-		_ = json.Unmarshal([]byte(reasonsJSON), &row.reasons)
+		if err := json.Unmarshal([]byte(reasonsJSON), &row.reasons); err != nil {
+			slog.WarnContext(ctx, "inbox: load vacancy: reasons parse failed", "err", err)
+		}
 	}
 	if signalsJSON != "" {
-		_ = json.Unmarshal([]byte(signalsJSON), &row.signals)
+		if err := json.Unmarshal([]byte(signalsJSON), &row.signals); err != nil {
+			slog.WarnContext(ctx, "inbox: load vacancy: signals parse failed", "err", err)
+		}
 	}
 
 	rows2, err2 := database.QueryContext(ctx,

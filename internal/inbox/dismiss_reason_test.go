@@ -129,6 +129,36 @@ func TestADismissReasonMustBeOneOfTheCodes(t *testing.T) {
 	})
 }
 
+func TestReasonsAndOutcomeAreOnlyAcceptedWhenDismissing(t *testing.T) {
+	d := openTestDB(t)
+	cat := newCat(d)
+	ts := newTestServer(t, d)
+	id1 := add(t, cat, post("https://example.com/jobs/ro1", "Role", "Co"))
+	decide(t, d, id1, "shortlist", "")
+	id2 := add(t, cat, post("https://example.com/jobs/ro2", "Role", "Co"))
+	decide(t, d, id2, "shortlist", "")
+
+	_, status := apiJSON(t, ts, http.MethodPost, fmt.Sprintf("/api/vacancies/%d/decision", id1),
+		map[string]any{"profile": 1, "from": "shortlist", "to": "inbox", "reasons": []string{"title"}})
+	if status != http.StatusUnprocessableEntity {
+		t.Errorf("reasons with to=inbox: status %d, want 422", status)
+	}
+
+	_, status = apiJSON(t, ts, http.MethodPost, fmt.Sprintf("/api/vacancies/%d/decision", id2),
+		map[string]any{"profile": 1, "from": "shortlist", "to": "dismissed", "reasons": []string{"title"}, "outcome": "accepted"})
+	if status != http.StatusOK {
+		t.Fatalf("reasons+outcome with to=dismissed: status %d, want 200", status)
+	}
+
+	id3 := add(t, cat, post("https://example.com/jobs/ro3", "Role", "Co"))
+	decide(t, d, id3, "shortlist", "")
+	_, status = apiJSON(t, ts, http.MethodPost, fmt.Sprintf("/api/vacancies/%d/decision", id3),
+		map[string]any{"profile": 1, "from": "shortlist", "to": "dismissed", "outcome": "accepted"})
+	if status != http.StatusUnprocessableEntity {
+		t.Errorf("outcome without reasons: status %d, want 422", status)
+	}
+}
+
 func TestOldDismissReasonsAreReadAsCodesAfterTheMigration(t *testing.T) {
 	before := fstest.MapFS{}
 	names, err := fs.Glob(db.Migrations, "*.sql")
