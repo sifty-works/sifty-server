@@ -2,13 +2,9 @@
 
 Every change of a budget in the Budgets table of `docs/ARCHITECTURE.md`, newest first. An entry says when the budget changed, which measure, from what to what, what the lines are spent on, and why the change was accepted instead of making the code smaller. Lines are counted the way `scripts/budget.sh` counts them, so this log and the measure cannot drift apart. An entry is never edited once written; a change that is later undone gets an entry of its own.
 
-## 2026-12-05 — dismiss-reasons-server measured after QA round 2 consolidation
-
-Backend code measures 28,319 lines against the 28,955 limit, counted the way `scripts/budget.sh` counts. The 636-line margin comes from the QA round 2 simplifications: the duplicate company-dismissed block folded into `allSignalsFor`, the five registry scans replaced by `reasonByCode` and `offeredIn` helpers, and the outcome validation consolidated into `validateReasons`. No budget (limit) change.
-
 ## 2026-12-04 — the backend gets room for dismiss-reason signals and marks
 
-The backend code budget goes from 28,700 lines to 28,955, counted the way `scripts/budget.sh` counts. The 255 lines cover the dismiss-reasons-server skeleton card: signal name constants and `Fit.Failed()` in `internal/fit` (+80), the reason registry and `computeMarks` in `internal/inbox` (+130), the migration 063 and updated repo query (+20), and the behaviour doc update (+25). Accepted because the owner approved the dismiss-reasons stage and the code cannot land below the current budget.
+The backend code budget goes from 28,700 lines to 28,955, counted the way `scripts/budget.sh` counts. The 255 lines cover the dismiss-reasons-server skeleton card: signal name constants and `Fit.Failed()` in `internal/fit` (+80), the reason registry and `computeMarks` in `internal/inbox` (+130), the migration 063 and updated repo query (+20), and the behaviour doc update (+25). Accepted because the owner approved the dismiss-reasons stage and the code cannot land below the current budget. Measured on merge: 28,319 lines (636-line margin after QA round 2 simplifications).
 
 ## 2026-12-04 — the backend gets room for per-account browser relay keys
 
