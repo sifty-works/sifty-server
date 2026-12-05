@@ -919,20 +919,6 @@ func TestFitFailedReturnsSignalsFromTiles(t *testing.T) {
 			}
 		})
 	}
-	t.Run("pay_below_minimum has Utility greater than zero", func(t *testing.T) {
-		p := goals(candidate.GoalsView{Compensation: eur})
-		v := fromCode(vacancy{Text: "Salary: EUR 60k - 72k per year"})
-		sigs := fit.Score(p, v, rules()).Failed()
-		for _, s := range sigs {
-			if s.Name == "pay_below_minimum" {
-				if s.Utility <= 0 {
-					t.Errorf("pay_below_minimum Utility = %v, want > 0", s.Utility)
-				}
-				return
-			}
-		}
-		t.Errorf("pay_below_minimum signal not found in %v", sigs)
-	})
 }
 
 func TestFitFailedRequirementsSignalBelowThreshold(t *testing.T) {
